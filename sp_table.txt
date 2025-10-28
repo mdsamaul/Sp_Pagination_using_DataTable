@@ -1,0 +1,259 @@
+//service
+public async Task<(List<EmployeeNonInvestmentViewModel> Data, int CurrentRecords, int TotalRecords)> GetPaginatedDataSPAsync(string searchValue, int page, int pageSize, string sortColumn, string sortDirection)
+{
+    var parameters = new
+    {
+        SearchValue = searchValue,
+        Page = page,
+        PageSize = pageSize,
+        SortColumn = sortColumn ?? "Tc",
+        SortDirection = sortDirection ?? "ASC"
+    };
+ 
+    return await Task.Run(() =>
+    {
+        using (var connection = new SqlConnection(context.Database.GetDbConnection().ConnectionString))
+        {
+            connection.Open();
+ 
+            using (var multi = connection.QueryMultiple(
+                "sp_GetEmployeeNonInvestmentEntries",
+                parameters,
+                commandType: CommandType.StoredProcedure))
+            {
+                var data = multi.Read<EmployeeNonInvestmentViewModel>().ToList();
+                var counts = multi.ReadFirst<SPGridResult>();
+ 
+                return (data, counts.CurrentRecords, counts.TotalRecords);
+            }
+        }
+    });
+}
+
+
+
+//controller
+
+public async Task<IActionResult> GetPaginatedEntries()
+{
+    var draw = Request.Form["draw"].FirstOrDefault();
+    var start = Request.Form["start"].FirstOrDefault();
+    var length = Request.Form["length"].FirstOrDefault();
+    var searchValue = Request.Form["search[value]"].FirstOrDefault();
+    var sortColumnIndex = Request.Form["order[0][column]"].FirstOrDefault();
+    var sortColumn = Request.Form[$"columns[{sortColumnIndex}][data]"].FirstOrDefault();
+    var sortDirection = Request.Form["order[0][dir]"].FirstOrDefault();
+ 
+    //var companyCode = Request.Form["companyCode"].FirstOrDefault();
+    //var employeeId = Request.Form["employeeId"].FirstOrDefault();
+ 
+    var pageSize = string.IsNullOrEmpty(length) ? 10 : Convert.ToInt32(length);
+    var page = string.IsNullOrEmpty(start) ? 1 : (Convert.ToInt32(start) / pageSize) + 1;
+ 
+    var result = await entryService.GetPaginatedDataSPAsync(searchValue, page, pageSize, sortColumn, sortDirection);
+ 
+    var response = new
+    {
+        draw = draw,
+        recordsTotal = result.TotalRecords,
+        recordsFiltered = result.CurrentRecords,
+        data = result.Data
+    };
+ 
+    return Ok(response);
+}
+
+
+//sp-sql
+
+USE [GCTL_ERP_DB_Datapath]
+
+GO
+ 
+CREATE OR ALTER PROCEDURE [dbo].[sp_GetEmployeeNonInvestmentEntries]
+
+    @SearchValue NVARCHAR(500) = NULL,
+
+    @Page INT = 1,
+
+    @PageSize INT = 10,
+
+    @SortColumn NVARCHAR(50) = 'Tc',
+
+    @SortDirection NVARCHAR(4) = 'ASC'
+
+AS
+
+BEGIN
+
+    SET NOCOUNT ON;
+ 
+    DECLARE @TotalRecords INT;
+
+    DECLARE @CurrentRecords INT;
+
+    DECLARE @Offset INT = (@Page - 1) * @PageSize;
+ 
+    -- Create temp table for the base query
+
+    SELECT 
+
+        d.Tc,
+
+        d.Enliid,
+
+        d.EmployeeId,
+
+        LTRIM(RTRIM(ISNULL(emp.FirstName, '') + ' ' + ISNULL(emp.LastName, ''))) AS EmployeeName,
+
+        des.DesignationName AS Designation,
+
+        fYear.Name AS FinancialCodeNo,
+
+        d.Remarks
+
+    INTO #TempResults
+
+    FROM HRM_EmployeesNonLessInvestmentEntry d
+
+    INNER JOIN HRM_EmployeeOfficialInfo e ON d.EmployeeId = e.EmployeeId
+
+    INNER JOIN Hrm_Employee emp ON e.EmployeeId = emp.EmployeeId
+
+    LEFT JOIN Hrm_Def_Designation des ON e.DesignationCode = des.DesignationCode
+
+    LEFT JOIN Acc_FinancialYear fYear ON d.FinancialCodeNo = fYear.FinancialCodeNo;
+ 
+    -- Get total records before filtering
+
+    SELECT @TotalRecords = COUNT(*) FROM #TempResults;
+ 
+    -- Apply search filter
+
+    IF @SearchValue IS NOT NULL AND @SearchValue <> ''
+
+    BEGIN
+
+        DELETE FROM #TempResults
+
+        WHERE NOT (
+
+            ISNULL(Enliid, '') LIKE '%' + @SearchValue + '%' OR
+
+            ISNULL(EmployeeId, '') LIKE '%' + @SearchValue + '%' OR
+
+            ISNULL(EmployeeName, '') LIKE '%' + @SearchValue + '%' OR
+
+            ISNULL(Designation, '') LIKE '%' + @SearchValue + '%' OR
+
+            ISNULL(FinancialCodeNo, '') LIKE '%' + @SearchValue + '%' OR
+
+            ISNULL(Remarks, '') LIKE '%' + @SearchValue + '%'
+
+        );
+
+    END
+ 
+    -- Get filtered record count
+
+    SELECT @CurrentRecords = COUNT(*) FROM #TempResults;
+ 
+    -- Apply sorting and pagination
+
+    IF @PageSize = -1
+
+    BEGIN
+
+        -- Return all records
+
+        SELECT *
+
+        FROM #TempResults
+
+        ORDER BY 
+
+            CASE WHEN @SortColumn = 'Enliid' AND @SortDirection = 'ASC' THEN Enliid END ASC,
+
+            CASE WHEN @SortColumn = 'Enliid' AND @SortDirection = 'DESC' THEN Enliid END DESC,
+
+            CASE WHEN @SortColumn = 'EmployeeId' AND @SortDirection = 'ASC' THEN EmployeeId END ASC,
+
+            CASE WHEN @SortColumn = 'EmployeeId' AND @SortDirection = 'DESC' THEN EmployeeId END DESC,
+
+            CASE WHEN @SortColumn = 'EmployeeName' AND @SortDirection = 'ASC' THEN EmployeeName END ASC,
+
+            CASE WHEN @SortColumn = 'EmployeeName' AND @SortDirection = 'DESC' THEN EmployeeName END DESC,
+
+            CASE WHEN @SortColumn = 'Designation' AND @SortDirection = 'ASC' THEN Designation END ASC,
+
+            CASE WHEN @SortColumn = 'Designation' AND @SortDirection = 'DESC' THEN Designation END DESC,
+
+            CASE WHEN @SortColumn = 'FinancialCodeNo' AND @SortDirection = 'ASC' THEN FinancialCodeNo END ASC,
+
+            CASE WHEN @SortColumn = 'FinancialCodeNo' AND @SortDirection = 'DESC' THEN FinancialCodeNo END DESC,
+
+            CASE WHEN @SortColumn = 'Remarks' AND @SortDirection = 'ASC' THEN Remarks END ASC,
+
+            CASE WHEN @SortColumn = 'Remarks' AND @SortDirection = 'DESC' THEN Remarks END DESC,
+
+            Tc ASC;
+
+    END
+
+    ELSE
+
+    BEGIN
+
+        -- Return paginated records
+
+        SELECT *
+
+        FROM #TempResults
+
+        ORDER BY 
+
+            CASE WHEN @SortColumn = 'Enliid' AND @SortDirection = 'ASC' THEN Enliid END ASC,
+
+            CASE WHEN @SortColumn = 'Enliid' AND @SortDirection = 'DESC' THEN Enliid END DESC,
+
+            CASE WHEN @SortColumn = 'EmployeeId' AND @SortDirection = 'ASC' THEN EmployeeId END ASC,
+
+            CASE WHEN @SortColumn = 'EmployeeId' AND @SortDirection = 'DESC' THEN EmployeeId END DESC,
+
+            CASE WHEN @SortColumn = 'EmployeeName' AND @SortDirection = 'ASC' THEN EmployeeName END ASC,
+
+            CASE WHEN @SortColumn = 'EmployeeName' AND @SortDirection = 'DESC' THEN EmployeeName END DESC,
+
+            CASE WHEN @SortColumn = 'Designation' AND @SortDirection = 'ASC' THEN Designation END ASC,
+
+            CASE WHEN @SortColumn = 'Designation' AND @SortDirection = 'DESC' THEN Designation END DESC,
+
+            CASE WHEN @SortColumn = 'FinancialCodeNo' AND @SortDirection = 'ASC' THEN FinancialCodeNo END ASC,
+
+            CASE WHEN @SortColumn = 'FinancialCodeNo' AND @SortDirection = 'DESC' THEN FinancialCodeNo END DESC,
+
+            CASE WHEN @SortColumn = 'Remarks' AND @SortDirection = 'ASC' THEN Remarks END ASC,
+
+            CASE WHEN @SortColumn = 'Remarks' AND @SortDirection = 'DESC' THEN Remarks END DESC,
+
+            Tc ASC
+
+        OFFSET @Offset ROWS
+
+        FETCH NEXT @PageSize ROWS ONLY;
+
+    END
+ 
+    -- Return counts as second result set
+
+    SELECT @TotalRecords AS TotalRecords, @CurrentRecords AS CurrentRecords;
+ 
+    DROP TABLE #TempResults;
+
+END
+
+GO
+ 
+ 
+ 
+
